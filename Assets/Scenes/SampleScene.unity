@@ -1216,6 +1216,7 @@ MonoBehaviour:
   velocidadMaxima: 65
   aceleracion: 35
   velocidadGiro: 45
+  materialVolante: {fileID: 2100000, guid: 6da05be4c11a4fac9da0a01ce40982a0, type: 2}
 --- !u!1 &1532565122 stripped
 GameObject:
   m_CorrespondingSourceObject: {fileID: 6738097470716227074, guid: feb242fa5d4fabe4cbc096d4cc9dc357, type: 3}

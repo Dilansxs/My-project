@@ -50,8 +50,12 @@ public class VehiculoTacticoController : MonoBehaviour
     public float aceleracion = 35f;
     public float velocidadGiro = 45f;
 
+    [Header("6. Material del volante")]
+    public Material materialVolante;
+
     private float velocidadActual = 0f;
     private float agujaSuavizada = 0f;
+    private float rpmSuavizadas = 0f;
     private string mensajeAviso = "";
     private Rigidbody rb;
 
@@ -76,6 +80,7 @@ public class VehiculoTacticoController : MonoBehaviour
     {
         rb = GetComponent<Rigidbody>();
         if (camaraCabina == null) camaraCabina = Camera.main;
+        AplicarMaterialVolante();
 
         // Estado inicial: todo apagado, llave afuera, tapa cerrada y palanca en P
         llaveMetida = false;
@@ -97,6 +102,21 @@ public class VehiculoTacticoController : MonoBehaviour
         if (piezaLlave != null) piezaLlave.localRotation = rotInicialLlave * Quaternion.Euler(rotacionLlaveAfuera);
         if (piezaTapa != null) piezaTapa.localRotation = rotInicialTapa;
         ActualizarColorLed();
+    }
+
+    void AplicarMaterialVolante()
+    {
+        if (materialVolante == null) return;
+
+        foreach (Transform pieza in GetComponentsInChildren<Transform>(true))
+        {
+            string nombre = pieza.name.ToLowerInvariant().Replace(" ", "").Replace("_", "").Replace("-", "");
+            if (nombre != "volante" && nombre != "steeringwheel") continue;
+
+            Renderer renderizador = pieza.GetComponent<Renderer>();
+            if (renderizador != null)
+                renderizador.material = materialVolante;
+        }
     }
 
     void ConfigurarAguja(Transform aguja, out Vector3 posIni, out Quaternion rotIni, out Vector3 pivoteBase)
@@ -341,22 +361,26 @@ public class VehiculoTacticoController : MonoBehaviour
     void ActualizarAgujas()
     {
         bool acelerando = Keyboard.current != null && (Keyboard.current.wKey.isPressed || Keyboard.current.upArrowKey.isPressed);
+        bool frenando = Keyboard.current != null && (Keyboard.current.sKey.isPressed || Keyboard.current.downArrowKey.isPressed);
         float porcentajeVelocidad = Mathf.Clamp01(Mathf.Abs(velocidadActual) / velocidadMaxima);
 
-        float objetivo = 0f;
+        float objetivoRpm = 0f;
         if (MotorEncendido)
         {
-            if ((marchaActual == 0 || marchaActual == 2) && acelerando)
-                objetivo = 0.55f;
-            else
-                objetivo = Mathf.Max(0.12f, porcentajeVelocidad);
+            float rpmBase = (marchaActual == 0 || marchaActual == 2) ? 0.12f : 0.18f;
+            float respuestaAcelerador = acelerando && !frenando ? 0.42f : 0f;
+            float cargaMotor = (marchaActual == 3 || marchaActual == 1) ? porcentajeVelocidad * 0.38f : 0f;
+            objetivoRpm = Mathf.Clamp01(rpmBase + respuestaAcelerador + cargaMotor);
         }
 
-        agujaSuavizada = Mathf.Lerp(agujaSuavizada, objetivo, Time.deltaTime * 6f);
-        float angulo = Mathf.Lerp(anguloInicioAguja, anguloFinAguja, agujaSuavizada);
+        rpmSuavizadas = Mathf.MoveTowards(rpmSuavizadas, objetivoRpm, Time.deltaTime * (acelerando ? 1.8f : 0.9f));
+        float objetivoVelocidad = MotorEncendido ? porcentajeVelocidad : 0f;
+        agujaSuavizada = Mathf.MoveTowards(agujaSuavizada, objetivoVelocidad, Time.deltaTime * 0.9f);
 
-        RotarAguja(agujaTacometro, posInicialAguja1, rotInicialAguja1, pivoteBaseAguja1, angulo);
-        RotarAguja(agujaSecundaria, posInicialAguja2, rotInicialAguja2, pivoteBaseAguja2, angulo);
+        float anguloRpm = Mathf.Lerp(anguloInicioAguja, anguloFinAguja, rpmSuavizadas);
+        float anguloVelocidad = Mathf.Lerp(anguloInicioAguja, anguloFinAguja, agujaSuavizada);
+        RotarAguja(agujaTacometro, posInicialAguja1, rotInicialAguja1, pivoteBaseAguja1, anguloRpm);
+        RotarAguja(agujaSecundaria, posInicialAguja2, rotInicialAguja2, pivoteBaseAguja2, anguloVelocidad);
     }
 
     void RotarAguja(Transform aguja, Vector3 posIni, Quaternion rotIni, Vector3 pivoteBase, float angulo)
@@ -377,6 +401,7 @@ public class VehiculoTacticoController : MonoBehaviour
         GUI.matrix = Matrix4x4.TRS(Vector3.zero, Quaternion.identity, new Vector3(escala, escala, 1f));
 
         GUIStyle caja = new GUIStyle(GUI.skin.box);
+        caja.wordWrap = true;
         caja.fontSize = 15;
         caja.alignment = TextAnchor.UpperLeft;
         caja.normal.textColor = Color.white;
@@ -386,12 +411,14 @@ public class VehiculoTacticoController : MonoBehaviour
         string txtTapa = tapaAbierta ? "LEVANTADA" : "CERRADA";
         string txtBoton = botonActivado ? "ENCENDIDO" : "APAGADO";
         int kmh = Mathf.RoundToInt(Mathf.Abs(velocidadActual) * 1.8f);
+        int rpm = MotorEncendido ? Mathf.RoundToInt(Mathf.Lerp(800f, 6000f, rpmSuavizadas)) : 0;
 
-        GUI.Box(new Rect(15, 15, 355, 135),
+        GUI.Box(new Rect(15, 15, 355, 155),
             $"1. Llave: {txtLlave}  [Clic llave]\n" +
             $"2. Tapa botón: {txtTapa}  [Clic tapa]\n" +
             $"3. Botón START: {txtBoton}  [Clic botón]\n" +
             $"Palanca: {nombresMarcha[marchaActual]}  [Clic o C]\n" +
+            $"RPM: {rpm} rpm\n" +
             $"Velocidad: {kmh} km/h\n" +
             $"{mensajeAviso}", caja);
     }
