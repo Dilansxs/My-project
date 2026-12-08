@@ -1,22 +1,35 @@
+using System;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
 public class VehiculoTacticoController : MonoBehaviour
 {
-    [Header("1. Encendido (Clic en START)")]
+    [Header("1. Secuencia Encendido (1. Llave -> 2. Tapa -> 3. Botón START)")]
     public Camera camaraCabina;
+    public Collider llaveCollider;
+    public Transform piezaLlave;
+    public Vector3 rotacionLlaveAfuera = new Vector3(-45f, 0f, 0f);
+
+    [Space(5)]
+    public Collider tapaCollider;
+    public Transform piezaTapa;
+    public Vector3 rotacionTapaAbierta = new Vector3(-95f, 0f, 0f);
+
+    [Space(5)]
     public Collider botonEncendidoCollider;
     public Transform botonVisual;
-    public Transform piezaLlave;
     public Renderer ledEncendido;
-    public bool estaEncendido = false;
-    public Vector3 rotacionLlaveApagada = new Vector3(-45f, 0f, 0f);
+
+    [Space(5)]
+    public bool llaveMetida = false;
+    public bool tapaAbierta = false;
+    public bool botonActivado = false;
 
     [Header("2. Palanca de Cambios (Clic o Tecla C)")]
     public Collider palancaCollider;
     public Transform piezaPalanca;
     public int marchaActual = 0; // 0 = P, 1 = R, 2 = N, 3 = D
-    public float anguloPasoPalanca = 9f;
+    public float anguloPasoPalanca = 13.5f;
 
     [Header("3. Pedales (Teclas W y S)")]
     public Transform pedalAcelerador;
@@ -26,7 +39,7 @@ public class VehiculoTacticoController : MonoBehaviour
     [Header("4. Tablero (Agujas Velocímetro)")]
     public Transform agujaTacometro;
     public Transform agujaSecundaria;
-    public Vector3 ejeAguja = new Vector3(0f, 1f, 0f);
+    public Vector3 ejeAguja = new Vector3(1f, 0f, 0f);
     public float anguloInicioAguja = -110f;
     public float anguloFinAguja = 110f;
     public float escalaAgujas = 1.6f;
@@ -39,10 +52,12 @@ public class VehiculoTacticoController : MonoBehaviour
 
     private float velocidadActual = 0f;
     private float agujaSuavizada = 0f;
+    private string mensajeAviso = "";
     private Rigidbody rb;
 
-    private Vector3 posInicialBoton;
     private Quaternion rotInicialLlave;
+    private Quaternion rotInicialTapa;
+    private Vector3 posInicialBoton;
     private Quaternion rotInicialPalanca;
     private Quaternion rotInicialAcelerador;
     private Quaternion rotInicialFreno;
@@ -55,17 +70,22 @@ public class VehiculoTacticoController : MonoBehaviour
     private Quaternion rotInicialAguja2;
     private Vector3 pivoteBaseAguja2;
 
+    private bool MotorEncendido => llaveMetida && tapaAbierta && botonActivado;
+
     void Start()
     {
         rb = GetComponent<Rigidbody>();
         if (camaraCabina == null) camaraCabina = Camera.main;
 
-        // Arrancar siempre apagado (LED rojo, llave afuera) y en P (Parking)
-        estaEncendido = false;
+        // Estado inicial: todo apagado, llave afuera, tapa cerrada y palanca en P
+        llaveMetida = false;
+        tapaAbierta = false;
+        botonActivado = false;
         marchaActual = 0;
 
-        if (botonVisual != null) posInicialBoton = botonVisual.localPosition;
         if (piezaLlave != null) rotInicialLlave = piezaLlave.localRotation;
+        if (piezaTapa != null) rotInicialTapa = piezaTapa.localRotation;
+        if (botonVisual != null) posInicialBoton = botonVisual.localPosition;
         if (piezaPalanca != null) rotInicialPalanca = piezaPalanca.localRotation;
         if (pedalAcelerador != null) rotInicialAcelerador = pedalAcelerador.localRotation;
         if (pedalFreno != null) rotInicialFreno = pedalFreno.localRotation;
@@ -73,8 +93,10 @@ public class VehiculoTacticoController : MonoBehaviour
         ConfigurarAguja(agujaTacometro, out posInicialAguja1, out rotInicialAguja1, out pivoteBaseAguja1);
         ConfigurarAguja(agujaSecundaria, out posInicialAguja2, out rotInicialAguja2, out pivoteBaseAguja2);
 
-        ActualizarEstadoEncendido();
-        ActualizarVisualPalanca();
+        // Colocar poses iniciales al instante
+        if (piezaLlave != null) piezaLlave.localRotation = rotInicialLlave * Quaternion.Euler(rotacionLlaveAfuera);
+        if (piezaTapa != null) piezaTapa.localRotation = rotInicialTapa;
+        ActualizarColorLed();
     }
 
     void ConfigurarAguja(Transform aguja, out Vector3 posIni, out Quaternion rotIni, out Vector3 pivoteBase)
@@ -99,17 +121,16 @@ public class VehiculoTacticoController : MonoBehaviour
     void Update()
     {
         DetectarClicsYTeclasCambio();
+        AnimarPiezasCabina();
         ControlarPedalesYMovimiento();
         ActualizarAgujas();
     }
 
     void DetectarClicsYTeclasCambio()
     {
-        // Cambiar marcha también con tecla C (P -> R -> N -> D)
         if (Keyboard.current != null && Keyboard.current.cKey.wasPressedThisFrame)
         {
             marchaActual = (marchaActual + 1) % 4;
-            ActualizarVisualPalanca();
         }
 
         if (Mouse.current == null || !Mouse.current.leftButton.wasPressedThisFrame) return;
@@ -117,67 +138,143 @@ public class VehiculoTacticoController : MonoBehaviour
 
         Ray rayo = camaraCabina.ScreenPointToRay(Mouse.current.position.ReadValue());
         RaycastHit[] impactos = Physics.RaycastAll(rayo, 100f);
+        Array.Sort(impactos, (a, b) => a.distance.CompareTo(b.distance));
+
+        bool tocoLlave = false;
+        bool tocoTapa = false;
+        bool tocoBoton = false;
+        bool tocoPalanca = false;
 
         foreach (RaycastHit hit in impactos)
         {
-            if (botonEncendidoCollider != null && hit.collider == botonEncendidoCollider)
-            {
-                estaEncendido = !estaEncendido;
-                ActualizarEstadoEncendido();
-                break;
-            }
+            if (llaveCollider != null && hit.collider == llaveCollider) tocoLlave = true;
+            if (tapaCollider != null && hit.collider == tapaCollider) tocoTapa = true;
+            if (botonEncendidoCollider != null && hit.collider == botonEncendidoCollider) tocoBoton = true;
+            if (palancaCollider != null && hit.collider == palancaCollider) tocoPalanca = true;
+        }
 
-            if (palancaCollider != null && hit.collider == palancaCollider)
+        // PASO 1: Meter / sacar la llave
+        if (tocoLlave)
+        {
+            llaveMetida = !llaveMetida;
+            if (!llaveMetida)
             {
-                marchaActual = (marchaActual + 1) % 4;
-                ActualizarVisualPalanca();
-                break;
+                // Si sacas la llave, se corta la corriente, se apaga el botón y baja la tapa
+                botonActivado = false;
+                tapaAbierta = false;
             }
+            mensajeAviso = "";
+            ActualizarColorLed();
+            return;
+        }
+
+        // Si la tapa está cerrada y haces clic en la zona del botón/tapa, primero se evalúa la tapa
+        if (!tapaAbierta && (tocoTapa || tocoBoton))
+        {
+            if (!llaveMetida)
+            {
+                mensajeAviso = "Paso 1: Primero mete la llave";
+            }
+            else
+            {
+                tapaAbierta = true;
+                mensajeAviso = "";
+            }
+            return;
+        }
+
+        // PASO 3: Presionar el botón START (cuando la tapa ya está levantada)
+        if (tocoBoton && tapaAbierta)
+        {
+            if (!llaveMetida)
+            {
+                mensajeAviso = "Paso 1: Primero mete la llave";
+            }
+            else
+            {
+                botonActivado = !botonActivado;
+                mensajeAviso = "";
+                ActualizarColorLed();
+            }
+            return;
+        }
+
+        // Cerrar la tapa si ya estaba abierta y haces clic encima de ella
+        if (tocoTapa && tapaAbierta)
+        {
+            tapaAbierta = false;
+            botonActivado = false;
+            mensajeAviso = "";
+            ActualizarColorLed();
+            return;
+        }
+
+        // Palanca de cambios
+        if (tocoPalanca)
+        {
+            marchaActual = (marchaActual + 1) % 4;
         }
     }
 
-    void ActualizarEstadoEncendido()
+    void AnimarPiezasCabina()
     {
-        if (botonVisual != null)
-        {
-            botonVisual.localPosition = estaEncendido
-                ? posInicialBoton + new Vector3(0f, -0.005f, 0f)
-                : posInicialBoton;
-        }
+        float velAnim = Time.deltaTime * 10f;
 
-        // Invertido: encendida = posición original metida; apagada = girada hacia afuera
+        // Animación suave de la llave
         if (piezaLlave != null)
         {
-            piezaLlave.localRotation = estaEncendido
+            Quaternion objetivoLlave = llaveMetida
                 ? rotInicialLlave
-                : rotInicialLlave * Quaternion.Euler(rotacionLlaveApagada);
+                : rotInicialLlave * Quaternion.Euler(rotacionLlaveAfuera);
+            piezaLlave.localRotation = Quaternion.Lerp(piezaLlave.localRotation, objetivoLlave, velAnim);
         }
 
-        // Cambiar color base y luz emisiva del LED entre rojo y verde
-        if (ledEncendido != null)
+        // Animación suave de la tapa protectora
+        if (piezaTapa != null)
         {
-            Color colorLed = estaEncendido ? Color.green : Color.red;
-            ledEncendido.material.color = colorLed;
-            ledEncendido.material.EnableKeyword("_EMISSION");
-            ledEncendido.material.SetColor("_EmissionColor", colorLed * 2f);
+            Quaternion objetivoTapa = tapaAbierta
+                ? rotInicialTapa * Quaternion.Euler(rotacionTapaAbierta)
+                : rotInicialTapa;
+            piezaTapa.localRotation = Quaternion.Lerp(piezaTapa.localRotation, objetivoTapa, velAnim);
+        }
+
+        // Animación suave del botón START
+        if (botonVisual != null)
+        {
+            Vector3 objetivoBoton = botonActivado
+                ? posInicialBoton + new Vector3(0f, -0.005f, 0f)
+                : posInicialBoton;
+            botonVisual.localPosition = Vector3.Lerp(botonVisual.localPosition, objetivoBoton, velAnim);
+        }
+
+        // Animación suave de la palanca de cambios
+        if (piezaPalanca != null)
+        {
+            float angulo = marchaActual * anguloPasoPalanca;
+            Quaternion objetivoPalanca = rotInicialPalanca * Quaternion.Euler(angulo, 0f, 0f);
+            piezaPalanca.localRotation = Quaternion.Lerp(piezaPalanca.localRotation, objetivoPalanca, velAnim);
         }
     }
 
-    void ActualizarVisualPalanca()
+    void ActualizarColorLed()
     {
-        if (piezaPalanca == null) return;
+        if (ledEncendido == null) return;
 
-        // 0 = P (arriba), 1 = R, 2 = N, 3 = D (abajo/atrás)
-        float angulo = marchaActual * anguloPasoPalanca;
-        piezaPalanca.localRotation = rotInicialPalanca * Quaternion.Euler(angulo, 0f, 0f);
+        Color colorLed = Color.red;      // Sin llave (apagado)
+        if (llaveMetida) colorLed = Color.yellow; // Llave metida (con corriente)
+        if (MotorEncendido) colorLed = Color.green; // Botón START presionado (encendido)
+
+        ledEncendido.material.color = colorLed;
+        ledEncendido.material.EnableKeyword("_EMISSION");
+        ledEncendido.material.SetColor("_EmissionColor", colorLed * 2f);
     }
 
     void ControlarPedalesYMovimiento()
     {
         if (Keyboard.current == null) return;
 
-        bool acelerando = Keyboard.current.wKey.isPressed || Keyboard.current.upArrowKey.isPressed;
-        bool frenando = Keyboard.current.sKey.isPressed || Keyboard.current.downArrowKey.isPressed;
+        bool teclaW = Keyboard.current.wKey.isPressed || Keyboard.current.upArrowKey.isPressed;
+        bool teclaS = Keyboard.current.sKey.isPressed || Keyboard.current.downArrowKey.isPressed;
 
         float giro = 0f;
         if (Keyboard.current.aKey.isPressed || Keyboard.current.leftArrowKey.isPressed) giro = -1f;
@@ -185,38 +282,43 @@ public class VehiculoTacticoController : MonoBehaviour
 
         if (pedalAcelerador != null)
         {
-            pedalAcelerador.localRotation = acelerando
+            pedalAcelerador.localRotation = teclaW
                 ? rotInicialAcelerador * Quaternion.Euler(0f, 0f, anguloPedal)
                 : rotInicialAcelerador;
         }
 
         if (pedalFreno != null)
         {
-            pedalFreno.localRotation = frenando
+            pedalFreno.localRotation = teclaS
                 ? rotInicialFreno * Quaternion.Euler(0f, 0f, anguloPedal)
                 : rotInicialFreno;
         }
 
-        // Lógica según marcha: 0=P (bloqueado), 1=R (reversa), 2=N (neutro), 3=D (avance)
-        if (estaEncendido && !frenando)
+        if (MotorEncendido)
         {
-            if (marchaActual == 3 && acelerando) // D: Avanzar
+            if (marchaActual == 3) // D: Avanza con W, frena con S
             {
-                velocidadActual = Mathf.MoveTowards(velocidadActual, velocidadMaxima, aceleracion * Time.deltaTime);
+                if (teclaW && !teclaS)
+                    velocidadActual = Mathf.MoveTowards(velocidadActual, velocidadMaxima, aceleracion * Time.deltaTime);
+                else if (teclaS)
+                    velocidadActual = Mathf.MoveTowards(velocidadActual, 0f, aceleracion * 2.2f * Time.deltaTime);
+                else
+                    velocidadActual = Mathf.MoveTowards(velocidadActual, 0f, aceleracion * 0.8f * Time.deltaTime);
             }
-            else if (marchaActual == 1 && acelerando) // R: Retroceder
+            else if (marchaActual == 1) // R: Retrocede con S, frena con W
             {
-                velocidadActual = Mathf.MoveTowards(velocidadActual, -velocidadMaxima * 0.5f, aceleracion * Time.deltaTime);
+                if (teclaS && !teclaW)
+                    velocidadActual = Mathf.MoveTowards(velocidadActual, -velocidadMaxima * 0.5f, aceleracion * Time.deltaTime);
+                else if (teclaW)
+                    velocidadActual = Mathf.MoveTowards(velocidadActual, 0f, aceleracion * 2.2f * Time.deltaTime);
+                else
+                    velocidadActual = Mathf.MoveTowards(velocidadActual, 0f, aceleracion * 0.8f * Time.deltaTime);
             }
-            else
+            else // P o N: Bloqueado/Neutro
             {
-                // En P o N (o sin acelerar), desacelera suavemente hasta detenerse
-                velocidadActual = Mathf.MoveTowards(velocidadActual, 0f, aceleracion * 0.8f * Time.deltaTime);
+                float desacel = (teclaW || teclaS) ? aceleracion * 2.2f : aceleracion * 0.8f;
+                velocidadActual = Mathf.MoveTowards(velocidadActual, 0f, desacel * Time.deltaTime);
             }
-        }
-        else if (frenando)
-        {
-            velocidadActual = Mathf.MoveTowards(velocidadActual, 0f, aceleracion * 2.2f * Time.deltaTime);
         }
         else
         {
@@ -242,9 +344,8 @@ public class VehiculoTacticoController : MonoBehaviour
         float porcentajeVelocidad = Mathf.Clamp01(Mathf.Abs(velocidadActual) / velocidadMaxima);
 
         float objetivo = 0f;
-        if (estaEncendido)
+        if (MotorEncendido)
         {
-            // En P o N si aceleras, sube la aguja de revoluciones aunque el carro no avance
             if ((marchaActual == 0 || marchaActual == 2) && acelerando)
                 objetivo = 0.55f;
             else
@@ -266,24 +367,32 @@ public class VehiculoTacticoController : MonoBehaviour
         aguja.localRotation = rotIni;
 
         Vector3 pivoteMundo = aguja.TransformPoint(pivoteBase);
-        Vector3 ejeMundo = aguja.TransformDirection(ejeAguja.normalized);
+        Vector3 ejeMundo = transform.TransformDirection(ejeAguja.normalized);
         aguja.RotateAround(pivoteMundo, ejeMundo, angulo);
     }
 
     void OnGUI()
     {
+        float escala = Mathf.Max(1f, Screen.height / 720f);
+        GUI.matrix = Matrix4x4.TRS(Vector3.zero, Quaternion.identity, new Vector3(escala, escala, 1f));
+
         GUIStyle caja = new GUIStyle(GUI.skin.box);
-        caja.fontSize = 18;
+        caja.fontSize = 15;
         caja.alignment = TextAnchor.UpperLeft;
         caja.normal.textColor = Color.white;
 
         string[] nombresMarcha = { "P (Parking)", "R (Reversa)", "N (Neutro)", "D (Avance)" };
-        string estadoMotor = estaEncendido ? "ENCENDIDO" : "APAGADO";
+        string txtLlave = llaveMetida ? "ADENTRO (Corriente ON)" : "AFUERA";
+        string txtTapa = tapaAbierta ? "LEVANTADA" : "CERRADA";
+        string txtBoton = botonActivado ? "ENCENDIDO" : "APAGADO";
         int kmh = Mathf.RoundToInt(Mathf.Abs(velocidadActual) * 1.8f);
 
-        GUI.Box(new Rect(20, 20, 290, 95),
-            $"Motor: {estadoMotor}\n" +
+        GUI.Box(new Rect(15, 15, 355, 135),
+            $"1. Llave: {txtLlave}  [Clic llave]\n" +
+            $"2. Tapa botón: {txtTapa}  [Clic tapa]\n" +
+            $"3. Botón START: {txtBoton}  [Clic botón]\n" +
             $"Palanca: {nombresMarcha[marchaActual]}  [Clic o C]\n" +
-            $"Velocidad: {kmh} km/h", caja);
+            $"Velocidad: {kmh} km/h\n" +
+            $"{mensajeAviso}", caja);
     }
 }
